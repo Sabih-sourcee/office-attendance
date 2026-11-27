@@ -1,24 +1,44 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { normalizeRecord, type DayRecord } from "./attendance";
 import { loadSession, type Session } from "./session";
-import { loadStore, saveStore, type Store } from "./storage";
+import {
+  isProfileComplete,
+  loadStore,
+  normalizeProfile,
+  saveStore,
+  type Store,
+} from "./storage";
 import { pullStore, pushStore } from "./sync-client";
 
 function normalizeStore(raw: unknown): Store {
   if (!raw || typeof raw !== "object") {
-    return { records: [], receivedByMonth: {} };
+    return { profile: null, records: [], receivedByMonth: {} };
   }
   const obj = raw as Partial<Store>;
+  const records = Array.isArray(obj.records)
+    ? obj.records
+        .filter(
+          (r): r is DayRecord & { date: string } =>
+            !!r && typeof (r as DayRecord).date === "string",
+        )
+        .map((r) => normalizeRecord(r))
+    : [];
   return {
-    records: Array.isArray(obj.records) ? obj.records : [],
+    profile: normalizeProfile(obj.profile),
+    records,
     receivedByMonth: obj.receivedByMonth ?? {},
   };
 }
 
 export function useAttendance() {
   const [ready, setReady] = useState(false);
-  const [store, setStore] = useState<Store>({ records: [], receivedByMonth: {} });
+  const [store, setStore] = useState<Store>({
+    profile: null,
+    records: [],
+    receivedByMonth: {},
+  });
   const [session, setSession] = useState<Session | null>(null);
   const [syncNote, setSyncNote] = useState("");
 
@@ -37,8 +57,13 @@ export function useAttendance() {
         if (cancelled) return;
         if (res.ok) {
           const cloud = normalizeStore(res.payload);
-          setStore(cloud);
-          saveStore(cloud);
+          // Keep local profile if cloud is missing one
+          const merged: Store = {
+            ...cloud,
+            profile: cloud.profile ?? local.profile,
+          };
+          setStore(merged);
+          saveStore(merged);
           setSyncNote("Cloud data loaded");
         } else {
           setSyncNote(res.error);
@@ -78,13 +103,25 @@ export function useAttendance() {
     saveStore(normalized);
   }, []);
 
+  const completeOnboarding = useCallback((nextStore: Store, nextSession: Session) => {
+    const normalized = normalizeStore(nextStore);
+    setStore(normalized);
+    saveStore(normalized);
+    setSession(nextSession);
+    setSyncNote("Setup complete");
+  }, []);
+
+  const needsOnboarding = ready && !isProfileComplete(store.profile);
+
   return {
     ready,
     store,
     session,
     syncNote,
+    needsOnboarding,
     persist,
     applySession,
     applyStoreFromAuth,
+    completeOnboarding,
   };
 }

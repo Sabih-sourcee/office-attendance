@@ -512,6 +512,14 @@ th {
   }
 }
 
+.onboard-hero .field {
+  margin-top: 0.35rem;
+}
+
+.onboard-hero .field + .field {
+  margin-top: 0.75rem;
+}
+
 .sync-pill {
   display: inline-flex;
   margin: -1.25rem 0 1.25rem;
@@ -526,6 +534,32 @@ th {
 .sync-pill.muted {
   background: rgba(14, 26, 34, 0.06);
   color: var(--ink-soft);
+}
+
+.geo-status {
+  margin-top: 1.25rem;
+  padding: 0.85rem 1rem;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.5);
+  border: 1px solid var(--line);
+}
+
+.geo-title {
+  margin: 0 0 0.35rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--teal-deep);
+}
+
+.geo-status .meta {
+  margin: 0;
+}
+
+.geo-place {
+  margin-top: 0.35rem !important;
+  opacity: 0.85;
 }
 
 .ghost-btn.active-tab {
@@ -611,6 +645,16 @@ th {
 .cal-cell.open {
   background: rgba(212, 162, 76, 0.18);
   border-color: rgba(212, 162, 76, 0.35);
+}
+
+.cal-cell.leave {
+  background: rgba(15, 110, 106, 0.18);
+  border-color: rgba(15, 110, 106, 0.35);
+}
+
+.cal-cell.absent {
+  background: rgba(180, 35, 24, 0.1);
+  border-color: rgba(180, 35, 24, 0.28);
 }
 
 .cal-cell.selected {

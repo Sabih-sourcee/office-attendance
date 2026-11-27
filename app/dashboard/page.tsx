@@ -9,21 +9,26 @@ import {
   isWorkingDay,
   money,
   monthKey,
+  normalizeRecord,
   parseHM,
   summarizeMonth,
   todayISO,
   weekdayLabel,
+  type DayStatus,
 } from "@/lib/attendance";
-import { removeRecord, upsertRecord } from "@/lib/storage";
+import { defaultPayFromProfile, removeRecord, upsertRecord } from "@/lib/storage";
 import { CornerNav } from "@/components/CornerNav";
 import { MonthCalendar } from "@/components/MonthCalendar";
 import { AccountPanel } from "@/components/AccountPanel";
+import { Onboarding } from "@/components/Onboarding";
 import { useAttendance } from "@/lib/useAttendance";
 
 type Draft = {
   date: string;
+  mode: DayStatus;
   timeIn: string;
   timeOut: string;
+  leaveReason: string;
 };
 
 export default function DashboardPage() {
@@ -32,9 +37,11 @@ export default function DashboardPage() {
     store,
     session,
     syncNote,
+    needsOnboarding,
     persist,
     applySession,
     applyStoreFromAuth,
+    completeOnboarding,
   } = useAttendance();
   const [monthFilter, setMonthFilter] = useState(() => monthKey());
   const [selectedDate, setSelectedDate] = useState<string | null>(todayISO());
@@ -47,31 +54,47 @@ export default function DashboardPage() {
   const monthRecords = useMemo(() => {
     return store.records
       .filter((r) => r.date.startsWith(monthFilter))
+      .map((r) => normalizeRecord(r))
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [store.records, monthFilter]);
 
   const summary = useMemo(
-    () => summarizeMonth(year, monthNum, store.records),
-    [year, monthNum, store.records],
+    () =>
+      summarizeMonth(
+        year,
+        monthNum,
+        store.records,
+        defaultPayFromProfile(store.profile),
+      ),
+    [year, monthNum, store.records, store.profile],
   );
 
   const selectedRecord = selectedDate
     ? store.records.find((r) => r.date === selectedDate)
     : undefined;
+  const selectedNorm = selectedRecord ? normalizeRecord(selectedRecord) : undefined;
+  const selectedBreakdown = selectedNorm ? breakdownDay(selectedNorm) : null;
 
-  const selectedBreakdown =
-    selectedRecord?.timeOut != null
-      ? breakdownDay(selectedRecord.date, selectedRecord.timeIn, selectedRecord.timeOut)
-      : null;
-
-  function startEdit(date: string, timeIn: string, timeOut: string | null) {
+  function openEditor(date: string, existing?: ReturnType<typeof normalizeRecord>) {
     setError("");
     setMessage("");
     setSelectedDate(date);
+    if (!existing) {
+      setEditing({
+        date,
+        mode: "present",
+        timeIn: "11:00",
+        timeOut: "",
+        leaveReason: "",
+      });
+      return;
+    }
     setEditing({
       date,
-      timeIn,
-      timeOut: timeOut ?? "",
+      mode: existing.status,
+      timeIn: existing.timeIn ?? "11:00",
+      timeOut: existing.timeOut ?? "",
+      leaveReason: existing.leaveReason ?? "",
     });
   }
 
@@ -88,6 +111,43 @@ export default function DashboardPage() {
       setError("That date is Sunday — Mon–Sat only.");
       return;
     }
+
+    if (editing.mode === "absent") {
+      void persist({
+        ...store,
+        records: upsertRecord(store.records, {
+          date: editing.date,
+          status: "absent",
+          timeIn: null,
+          timeOut: null,
+        }),
+      });
+      setMessage(`Marked ${editing.date} as absent.`);
+      setEditing(null);
+      return;
+    }
+
+    if (editing.mode === "paid_leave") {
+      const reason = editing.leaveReason.trim();
+      if (!reason) {
+        setError("Enter a reason for paid leave.");
+        return;
+      }
+      void persist({
+        ...store,
+        records: upsertRecord(store.records, {
+          date: editing.date,
+          status: "paid_leave",
+          timeIn: null,
+          timeOut: null,
+          leaveReason: reason,
+        }),
+      });
+      setMessage(`Saved paid leave for ${editing.date}.`);
+      setEditing(null);
+      return;
+    }
+
     const inMin = parseHM(editing.timeIn);
     if (inMin === null) {
       setError("Time in must be a valid time.");
@@ -101,7 +161,12 @@ export default function DashboardPage() {
         setError("Time out must be a valid time.");
         return;
       }
-      const b = breakdownDay(editing.date, editing.timeIn, outTrim);
+      const b = breakdownDay({
+        date: editing.date,
+        status: "present",
+        timeIn: formatHM(inMin),
+        timeOut: formatHM(outMin),
+      });
       if (!b || b.totalMinutes < 1) {
         setError("Time out must be at least 1 minute after time in.");
         return;
@@ -110,6 +175,7 @@ export default function DashboardPage() {
         ...store,
         records: upsertRecord(store.records, {
           date: editing.date,
+          status: "present",
           timeIn: formatHM(inMin),
           timeOut: formatHM(outMin),
         }),
@@ -119,6 +185,7 @@ export default function DashboardPage() {
         ...store,
         records: upsertRecord(store.records, {
           date: editing.date,
+          status: "present",
           timeIn: formatHM(inMin),
           timeOut: null,
         }),
@@ -133,10 +200,17 @@ export default function DashboardPage() {
     setError("");
     void persist({
       ...store,
-      records: upsertRecord(store.records, { date, timeIn, timeOut: null }),
+      records: upsertRecord(store.records, {
+        date,
+        status: "present",
+        timeIn,
+        timeOut: null,
+      }),
     });
     setMessage(`Cleared time out for ${date}.`);
-    if (editing?.date === date) setEditing({ date, timeIn, timeOut: "" });
+    if (editing?.date === date) {
+      setEditing({ ...editing, mode: "present", timeIn, timeOut: "" });
+    }
   }
 
   function revertWholeDay(date: string) {
@@ -150,13 +224,9 @@ export default function DashboardPage() {
   }
 
   function onSelectDate(date: string) {
-    setSelectedDate(date);
     const existing = store.records.find((r) => r.date === date);
-    if (existing) {
-      startEdit(existing.date, existing.timeIn, existing.timeOut);
-    } else if (isWorkingDay(date)) {
-      startEdit(date, "11:00", "");
-    }
+    if (existing) openEditor(date, normalizeRecord(existing));
+    else if (isWorkingDay(date)) openEditor(date);
   }
 
   if (!ready) {
@@ -167,24 +237,36 @@ export default function DashboardPage() {
     );
   }
 
+  if (needsOnboarding) {
+    return <Onboarding store={store} onComplete={completeOnboarding} />;
+  }
+
   return (
     <main className="app">
       <CornerNav href="/" label="Home" />
 
       <header className="topbar">
-        <h1 className="brand">Dashboard</h1>
-        <p className="meta">Calendar · fix punches · sync</p>
+        <div>
+          <h1 className="brand">Dashboard</h1>
+          <p className="meta">
+            {store.profile?.name} · {store.profile?.company}
+          </p>
+        </div>
+        <p className="meta">
+          {money(defaultPayFromProfile(store.profile).salary)}/mo
+        </p>
       </header>
 
       {syncNote ? <p className="sync-pill">{syncNote}</p> : null}
 
       <section className="section">
-        <h2>Account ID + passcode</h2>
+        <h2>Profile & sync</h2>
         <AccountPanel
           session={session}
           store={store}
           onSession={applySession}
           onStore={applyStoreFromAuth}
+          onPersist={(next) => void persist(next)}
         />
       </section>
 
@@ -202,7 +284,7 @@ export default function DashboardPage() {
             />
           </label>
           <p className="meta" style={{ margin: 0 }}>
-            Tap a day to see / edit your office period (12-hour clock).
+            Tap a day to set hours, paid leave (with reason), or absent.
           </p>
         </div>
 
@@ -221,7 +303,18 @@ export default function DashboardPage() {
           <h2>Day detail</h2>
           <div className="panel day-artifact">
             <p className="eyebrow">{weekdayLabel(selectedDate)}</p>
-            {selectedBreakdown ? (
+            {selectedNorm?.status === "paid_leave" ? (
+              <>
+                <p className="day-range">Paid leave</p>
+                <p className="meta">{selectedNorm.leaveReason}</p>
+                <p className="meta">Counts as full 7h toward pay.</p>
+              </>
+            ) : selectedNorm?.status === "absent" ? (
+              <>
+                <p className="day-range">Absent</p>
+                <p className="meta">No pay minutes for this day.</p>
+              </>
+            ) : selectedBreakdown && selectedBreakdown.timeIn && selectedBreakdown.timeOut ? (
               <>
                 <p className="day-range">
                   {format12(selectedBreakdown.timeIn)} → {format12(selectedBreakdown.timeOut)}
@@ -233,22 +326,24 @@ export default function DashboardPage() {
                   </div>
                   <div className="stat">
                     <strong>{formatDuration(selectedBreakdown.regularMinutes)}</strong>
-                    <span>11 AM–6 PM</span>
+                    <span>Toward 7h shift</span>
                   </div>
                   <div className="stat">
-                    <strong>{formatDuration(selectedBreakdown.earlyCompensation)}</strong>
-                    <span>Early comp</span>
+                    <strong>{formatDuration(selectedBreakdown.compensationMinutes)}</strong>
+                    <span>Compensation (&gt;7h)</span>
                   </div>
                   <div className="stat">
-                    <strong>{formatDuration(selectedBreakdown.lateCompensation)}</strong>
-                    <span>Late comp</span>
+                    <strong>{formatDuration(selectedBreakdown.shortfallMinutes)}</strong>
+                    <span>Short of 7h</span>
                   </div>
                 </div>
               </>
-            ) : selectedRecord ? (
-              <p className="day-range">Timed in at {format12(selectedRecord.timeIn)} · still open</p>
+            ) : selectedNorm?.timeIn ? (
+              <p className="day-range">
+                Timed in at {format12(selectedNorm.timeIn)} · still open
+              </p>
             ) : (
-              <p className="meta">No punch yet for this day.</p>
+              <p className="meta">No punch yet — mark present, paid leave, or absent below.</p>
             )}
           </div>
         </section>
@@ -259,7 +354,7 @@ export default function DashboardPage() {
 
       {editing ? (
         <section className="section">
-          <h2>Edit / reverse punch</h2>
+          <h2>Edit day</h2>
           <div className="panel edit-card">
             <label className="field">
               Date
@@ -269,29 +364,81 @@ export default function DashboardPage() {
                 onChange={(e) => setEditing({ ...editing, date: e.target.value })}
               />
             </label>
-            <div className="edit-grid">
-              <label className="field">
-                Time in
-                <input
-                  type="time"
-                  value={editing.timeIn}
-                  onChange={(e) => setEditing({ ...editing, timeIn: e.target.value })}
-                />
-              </label>
-              <label className="field">
-                Time out
-                <input
-                  type="time"
-                  value={editing.timeOut}
-                  onChange={(e) => setEditing({ ...editing, timeOut: e.target.value })}
-                />
-              </label>
+
+            <div className="btn-row wrap">
+              {(
+                [
+                  ["present", "Present (times)"],
+                  ["paid_leave", "Paid leave"],
+                  ["absent", "Absent"],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`ghost-btn ${editing.mode === value ? "active-tab" : ""}`}
+                  onClick={() => setEditing({ ...editing, mode: value })}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
-            <p className="meta">
-              Preview:{" "}
-              {format12(editing.timeIn || "00:00")}
-              {editing.timeOut ? ` → ${format12(editing.timeOut)}` : " · open"}
-            </p>
+
+            {editing.mode === "present" ? (
+              <>
+                <div className="edit-grid">
+                  <label className="field">
+                    Time in
+                    <input
+                      type="time"
+                      value={editing.timeIn}
+                      onChange={(e) => setEditing({ ...editing, timeIn: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    Time out
+                    <input
+                      type="time"
+                      value={editing.timeOut}
+                      onChange={(e) => setEditing({ ...editing, timeOut: e.target.value })}
+                    />
+                  </label>
+                </div>
+                <p className="meta">
+                  Preview: {format12(editing.timeIn || "00:00")}
+                  {editing.timeOut ? ` → ${format12(editing.timeOut)}` : " · open"}
+                  {editing.timeIn && editing.timeOut
+                    ? (() => {
+                        const b = breakdownDay({
+                          date: editing.date,
+                          status: "present",
+                          timeIn: editing.timeIn,
+                          timeOut: editing.timeOut,
+                        });
+                        if (!b) return "";
+                        return ` · ${formatDuration(b.totalMinutes)} total · compensation ${formatDuration(b.compensationMinutes)}`;
+                      })()
+                    : ""}
+                </p>
+              </>
+            ) : null}
+
+            {editing.mode === "paid_leave" ? (
+              <label className="field">
+                Reason (required)
+                <input
+                  type="text"
+                  value={editing.leaveReason}
+                  onChange={(e) => setEditing({ ...editing, leaveReason: e.target.value })}
+                  placeholder="e.g. family emergency, medical"
+                />
+              </label>
+            ) : null}
+
+            {editing.mode === "absent" ? (
+              <p className="meta">Marked as unpaid absent — 0 minutes for this day.</p>
+            ) : null}
+
             <div className="btn-row">
               <button type="button" className="punch-btn in compact" onClick={saveEdit}>
                 Save changes
@@ -306,7 +453,7 @@ export default function DashboardPage() {
               >
                 Cancel
               </button>
-              {editing.timeOut ? (
+              {editing.mode === "present" && editing.timeOut ? (
                 <button
                   type="button"
                   className="ghost-btn"
@@ -320,7 +467,7 @@ export default function DashboardPage() {
                 className="danger-btn"
                 onClick={() => revertWholeDay(editing.date)}
               >
-                Revert whole day
+                Clear day
               </button>
             </div>
           </div>
@@ -332,11 +479,11 @@ export default function DashboardPage() {
         <div className="panel grid-4">
           <div className="metric">
             <strong>{formatDuration(summary.workedMinutes)}</strong>
-            <span>Worked</span>
+            <span>Worked + paid leave</span>
           </div>
           <div className="metric">
-            <strong>{formatDuration(summary.earlyCompensation + summary.lateCompensation)}</strong>
-            <span>Compensation</span>
+            <strong>{formatDuration(summary.compensationMinutes)}</strong>
+            <span>Compensation (&gt;7h)</span>
           </div>
           <div className="metric">
             <strong>{money(summary.grossEarned)}</strong>
@@ -347,6 +494,10 @@ export default function DashboardPage() {
             <span>Net after loan</span>
           </div>
         </div>
+        <p className="foot">
+          Paid leave days: {summary.paidLeaveDays} · Absent days: {summary.absentDays} · Short of
+          7h: {formatDuration(summary.shortfallMinutes)}
+        </p>
       </section>
     </main>
   );

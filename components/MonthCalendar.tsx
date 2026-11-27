@@ -5,6 +5,7 @@ import {
   format12,
   formatDuration,
   isWorkingDay,
+  normalizeRecord,
   type DayRecord,
 } from "@/lib/attendance";
 
@@ -23,10 +24,9 @@ export function MonthCalendar({ month, records, selectedDate, onSelectDate }: Pr
   const [y, m] = month.split("-").map(Number);
   const daysInMonth = new Date(y, m, 0).getDate();
   const firstDow = new Date(y, m - 1, 1).getDay(); // 0 Sun
-  // Grid starts Monday
   const startOffset = firstDow === 0 ? 6 : firstDow - 1;
 
-  const byDate = new Map(records.map((r) => [r.date, r]));
+  const byDate = new Map(records.map((r) => [r.date, normalizeRecord(r)]));
 
   const cells: Array<{ date: string | null; day: number | null }> = [];
   for (let i = 0; i < startOffset; i++) cells.push({ date: null, day: null });
@@ -51,12 +51,11 @@ export function MonthCalendar({ month, records, selectedDate, onSelectDate }: Pr
           }
           const record = byDate.get(cell.date);
           const working = isWorkingDay(cell.date);
-          const b =
-            record?.timeOut != null
-              ? breakdownDay(cell.date, record.timeIn, record.timeOut)
-              : null;
+          const b = record ? breakdownDay(record) : null;
           const selected = selectedDate === cell.date;
-          const open = record && !record.timeOut;
+          const open = record?.status === "present" && record.timeIn && !record.timeOut;
+          const leave = record?.status === "paid_leave";
+          const absent = record?.status === "absent";
 
           return (
             <button
@@ -67,6 +66,8 @@ export function MonthCalendar({ month, records, selectedDate, onSelectDate }: Pr
                 working ? "working" : "off",
                 record ? "has-data" : "",
                 open ? "open" : "",
+                leave ? "leave" : "",
+                absent ? "absent" : "",
                 selected ? "selected" : "",
               ]
                 .filter(Boolean)
@@ -75,21 +76,27 @@ export function MonthCalendar({ month, records, selectedDate, onSelectDate }: Pr
               disabled={!working && !record}
             >
               <span className="cal-daynum">{cell.day}</span>
-              {b ? (
+              {leave ? (
+                <span className="cal-range">Paid leave</span>
+              ) : absent ? (
+                <span className="cal-range">Absent</span>
+              ) : b && b.timeIn && b.timeOut ? (
                 <span className="cal-range">
                   {format12(b.timeIn)}
                   <br />
                   {format12(b.timeOut)}
                 </span>
-              ) : open && record ? (
+              ) : open && record?.timeIn ? (
                 <span className="cal-range muted">In {format12(record.timeIn)}</span>
               ) : working ? (
                 <span className="cal-range muted">—</span>
               ) : (
                 <span className="cal-range muted">Off</span>
               )}
-              {b ? (
+              {b && b.status === "present" ? (
                 <span className="cal-dur">{formatDuration(b.totalMinutes)}</span>
+              ) : leave ? (
+                <span className="cal-dur">7h</span>
               ) : null}
             </button>
           );
